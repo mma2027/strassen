@@ -12,6 +12,16 @@
 
 int STRASSEN_THRESHOLD = 32;    // default
 
+void append_autotune_csv(
+    const char *filename,
+    int n_orig,
+    int n_pad,
+    int tune_trials,
+    int thr,
+    double avg_time,
+    int is_best
+);
+
 double now_seconds(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -345,6 +355,22 @@ int autotune_threshold(int n_orig, int trials_hint) {
         }
     }
 
+    // Export autotune data to CSV (one row per threshold)
+    for (int i = 0; i < count; i++) {
+        int thr = results[i].thr;
+        double avg = results[i].avg_time;
+        int is_best = (thr == best_thr) ? 1 : 0;
+        append_autotune_csv(
+            "autotune.csv",
+            n_orig,
+            n_pad,
+            tune_trials,
+            thr,
+            avg,
+            is_best
+        );
+    }
+
     // pretty table
     for (int i = 0; i < count; i++) {
         int thr = results[i].thr;
@@ -365,6 +391,113 @@ int autotune_threshold(int n_orig, int trials_hint) {
     free(work);
 
     return best_thr;
+}
+
+void append_csv(
+    const char *filename,
+    int n_orig,
+    int n_pad,
+    int trials,
+    int threshold,
+    double std_avg,
+    double std_min,
+    double std_max,
+    double strat_avg,
+    double strat_min,
+    double strat_max,
+    double avg_speed,
+    double min_speed,
+    double max_speed
+) {
+    FILE *f = fopen(filename, "a");
+    if (!f) {
+        fprintf(stderr, "Could not open CSV file for writing.\n");
+        return;
+    }
+
+    // If file is empty, print header.
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) == 0) {
+        fprintf(f,
+            "n_orig,n_pad,trials,threshold,"
+            "std_avg,std_min,std_max,"
+            "strat_avg,strat_min,strat_max,"
+            "avg_speed,min_speed,max_speed\n");
+    }
+
+    fprintf(f,
+        "%d,%d,%d,%d,"
+        "%.8f,%.8f,%.8f,"
+        "%.8f,%.8f,%.8f,"
+        "%.4f,%.4f,%.4f\n",
+        n_orig, n_pad, trials, threshold,
+        std_avg, std_min, std_max,
+        strat_avg, strat_min, strat_max,
+        avg_speed, min_speed, max_speed
+    );
+
+    fclose(f);
+}
+
+void append_trial_csv(
+    const char *filename,
+    int n_orig,
+    int n_pad,
+    int trials,
+    int trial_index,
+    const char *algo,   // "standard" or "strassen"
+    int threshold,
+    double time_sec
+) {
+    FILE *f = fopen(filename, "a");
+    if (!f) {
+        fprintf(stderr, "Could not open trials CSV file for writing.\n");
+        return;
+    }
+
+    // If file is empty, print header.
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) == 0) {
+        fprintf(f,
+            "n_orig,n_pad,trials,trial_index,algo,threshold,time_sec\n");
+    }
+
+    fprintf(f,
+        "%d,%d,%d,%d,%s,%d,%.8f\n",
+        n_orig, n_pad, trials, trial_index, algo, threshold, time_sec
+    );
+
+    fclose(f);
+}
+
+void append_autotune_csv(
+    const char *filename,
+    int n_orig,
+    int n_pad,
+    int tune_trials,
+    int thr,
+    double avg_time,
+    int is_best
+) {
+    FILE *f = fopen(filename, "a");
+    if (!f) {
+        fprintf(stderr, "Could not open autotune CSV file for writing.\n");
+        return;
+    }
+
+    // If file is empty, print header.
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) == 0) {
+        fprintf(f,
+            "n_orig,n_pad,tune_trials,threshold,avg_time,is_best\n");
+    }
+
+    fprintf(f,
+        "%d,%d,%d,%d,%.8f,%d\n",
+        n_orig, n_pad, tune_trials, thr, avg_time, is_best
+    );
+
+    fclose(f);
 }
 
 
@@ -390,6 +523,7 @@ void benchmark(int n_orig, int trials) {
 
     srand((unsigned int)time(NULL));
 
+    // ---------- Standard multiply stats ----------
     double std_sum = 0.0, std_min = 1e99, std_max = 0.0;
 
     for (int t = 0; t < trials; t++) {
@@ -400,13 +534,27 @@ void benchmark(int n_orig, int trials) {
         matmul(A, B, C1, n_pad);
         double t2 = now_seconds();
         double dt = t2 - t1;
+
         std_sum += dt;
         if (dt < std_min) std_min = dt;
         if (dt > std_max) std_max = dt;
+
+        // log this trial for standard algorithm
+        append_trial_csv(
+            "trials.csv",
+            n_orig,
+            n_pad,
+            trials,
+            t,              // trial index
+            "standard",
+            STRASSEN_THRESHOLD,
+            dt
+        );
     }
 
     double std_avg = std_sum / trials;
 
+    // ---------- Strassen stats ----------
     double strat_sum = 0.0, strat_min = 1e99, strat_max = 0.0;
 
     for (int t = 0; t < trials; t++) {
@@ -417,18 +565,32 @@ void benchmark(int n_orig, int trials) {
         strassen(A, B, C2, n_pad, work, work_size);
         double t2 = now_seconds();
         double dt = t2 - t1;
+
         strat_sum += dt;
         if (dt < strat_min) strat_min = dt;
         if (dt > strat_max) strat_max = dt;
+
+        // log this trial for Strassen algorithm
+        append_trial_csv(
+            "trials.csv",
+            n_orig,
+            n_pad,
+            trials,
+            t,              // trial index
+            "strassen",
+            STRASSEN_THRESHOLD,
+            dt
+        );
     }
 
     double strat_avg = strat_sum / trials;
 
+    // ---------- Speedups ----------
     double avg_speed = 100.0 * (std_avg - strat_avg) / std_avg;
     double min_speed = 100.0 * (std_min - strat_min) / std_min;
     double max_speed = 100.0 * (std_max - strat_max) / std_max;
 
-
+    // ---------- Pretty prints ----------
     printf("\n%s%s--- Standard Multiplication ---\n%s", BOLDVAR, SOFT, RESET);
     printf("  %savg%s: %s%.6fs%s\n", BLUE,    RESET, BLUE,    std_avg,   RESET);
     printf("  %smin%s: %s%.6fs%s\n", OKGREEN, RESET, OKGREEN, std_min,   RESET);
@@ -458,6 +620,18 @@ void benchmark(int n_orig, int trials) {
     ascii_bar("Strassen", strat_avg, max_avg, OKGREEN, 40);
     ascii_speedup_bar(avg_speed, "Speedup", 40);
 
+    // ---------- Summary CSV ----------
+    append_csv(
+        "results.csv",
+        n_orig,
+        n_pad,
+        trials,
+        STRASSEN_THRESHOLD,
+        std_avg, std_min, std_max,
+        strat_avg, strat_min, strat_max,
+        avg_speed, min_speed, max_speed
+    );
+
     printf("\n");
 
     free(A);
@@ -466,6 +640,7 @@ void benchmark(int n_orig, int trials) {
     free(C2);
     free(work);
 }
+
 
 
 int main(int argc, char *argv[]) {
